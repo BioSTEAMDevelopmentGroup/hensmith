@@ -607,9 +607,12 @@ def test_pricing_is_isolated():
     assert_allclose([u.duty / kW for u in first[:4]], [17.189, 42.581, 54.221, 16.009],
                     atol=1e-9)
     fuel = first[3]
-    assert fuel.T_utility_out == pytest.approx(508.991, abs=1e-9)
-    assert fuel.cost == pytest.approx(fresh_price(fuel.duty, fuel.T_in, fuel.T_out, gas)[0],
-                                      rel=1e-12)
+    # as biosteam prices it (its flue temperature is biosteam's furnace
+    # model's: the stack's, after it preheats the furnace's air and fuel)
+    cost, _, T_flue = fresh_price(fuel.duty, fuel.T_in, fuel.T_out, gas)
+    assert fuel.T_in == pytest.approx(503.991, abs=1e-9)
+    assert fuel.T_utility_out == pytest.approx(T_flue, rel=1e-12)
+    assert fuel.cost == pytest.approx(cost, rel=1e-12)
     assert registered() == registry
     assert '_hensmith_targets' not in bst.Flowsheet.flowsheet.__dict__
     for a, (dump, items) in zip(agents, dumps):
@@ -1688,7 +1691,7 @@ def test_bath_independent_integration(quickstart):
     assert A == pytest.approx(expected, rel=1e-6)
     assert A == pytest.approx(64.2819, rel=1e-6)
     # the quickstart at 5 K
-    assert quickstart.area_target() == pytest.approx(5946.1, rel=1e-5)
+    assert quickstart.area_target() == pytest.approx(6092.9, rel=1e-5)
 
 def test_units_targets(quickstart):
     cases = [
@@ -1830,9 +1833,10 @@ def test_capital_target_formula():
     assert_allclose([u.duty / kW for u in utilities[:4]], [17.189, 42.581, 54.221, 16.009],
                     atol=1e-9)
     fuel = utilities[3]
-    assert fuel.ID == 'natural_gas' and fuel.T_utility_out == pytest.approx(508.991, abs=1e-9)
-    assert fuel.cost == pytest.approx(fresh_price(fuel.duty, fuel.T_in, fuel.T_out, fuel.agent)[0],
-                                      rel=1e-12)
+    cost, _, T_flue = fresh_price(fuel.duty, fuel.T_in, fuel.T_out, fuel.agent)
+    assert fuel.ID == 'natural_gas' and fuel.T_in == pytest.approx(503.991, abs=1e-9)
+    assert fuel.T_utility_out == pytest.approx(T_flue, rel=1e-12)
+    assert fuel.cost == pytest.approx(cost, rel=1e-12)
     capital = t.capital_cost_target(utilities)
     N = t.units_target(utilities)['total']
     assert capital['furnace_duty'] == fuel.utility_duty
@@ -2045,12 +2049,12 @@ class Fermentation(bst.AbstractStirredTankReactor):
     """biosteam's own example of a stirred-tank reactor (the
     ContinuousFermentation of its docstring): in parallel, ``parallel['self']``
     reactors, each with a recirculation cooler (its auxiliary
-    ``heat_exchanger``, hxn_ok) at 1/N of the duty."""
+    ``heat_exchanger``, hxn_ok) at 1/N of the duty. Its temperature,
+    pressure and residence time are given at construction
+    (`FERMENTATION`): biosteam replaced the ``T_default`` class attributes
+    of that example with design inputs, and both take them as arguments."""
     _N_ins = 1
     _N_outs = 2
-    T_default = 32. + 273.15
-    P_default = 101325.
-    tau_default = 8.
 
     def _run(self):
         vent, effluent = self.outs
@@ -2061,6 +2065,9 @@ class Fermentation(bst.AbstractStirredTankReactor):
         vent.phase = 'g'
         vent.empty()
         vent.receive_vent(effluent, energy_balance=False)
+
+#: T [K], P [Pa] and tau [hr] of `Fermentation` (those of biosteam's example).
+FERMENTATION = dict(T=32. + 273.15, P=101325., tau=8.)
 
 def test_from_heat_utilities_of_units_in_parallel():
     # biosteam lists the heat utility of a unit in parallel once per unit in
@@ -2076,7 +2083,8 @@ def test_from_heat_utilities_of_units_in_parallel():
     R1 = Fermentation('R1', ins=C0-0, outs=('vent', 'beer'),
                       reactions=bst.ReactionSystem(
                           bst.Reaction('Glucose -> 2Ethanol + 2CO2', 'Glucose', 0.9),
-                          basis='mol'))
+                          basis='mol'),
+                      **FERMENTATION)
     H1 = bst.HXutility('H1', ins=R1-1, T=360.)
     units = [C0, R1, H1]
     plain = bst.System.from_units('plain', units=units)
@@ -2136,7 +2144,8 @@ def test_facility_units_in_parallel_whose_number_changes():
     R1 = Fermentation('R1', ins=C0-0, outs=('vent', 'beer'),
                       reactions=bst.ReactionSystem(
                           bst.Reaction('Glucose -> 2Ethanol + 2CO2', 'Glucose', 0.9),
-                          basis='mol'))
+                          basis='mol'),
+                      **FERMENTATION)
     H1 = bst.HXutility('H1', ins=R1-1, T=360.)
     C2 = bst.HXutility('C2', ins=bst.Stream('cold', Water=3000., T=290.), T=320.)
     units = [C0, R1, H1, C2]
@@ -3376,17 +3385,20 @@ def test_network_report_cheaper_than_utility_target():
                                        'high_pressure_steam', 'natural_gas']
     assert heating[-1].T_in == pytest.approx(503.991) # fuel above high pressure steam
     # per kJ of process heat [USD/kJ]
-    assert gas['cost'] / gas['duty'] == pytest.approx(5.165e-6, rel=1e-3)
+    assert gas['cost'] / gas['duty'] == pytest.approx(4.621e-6, rel=1e-3)
     assert [round(u.cost / u.duty, 8) for u in heating[:3]] == [6.47e-6, 8.46e-6, 1.16e-5]
     assert gas['cost'] < sum(u.cost for u in heating)
-    assert (round(report['utility_cost'], 2), round(targets['utility_cost'], 2)) == (3.14, 4.56)
+    assert (round(report['utility_cost'], 2), round(targets['utility_cost'], 2)) == (2.88, 4.49)
     assert report['TAC'] < targets['TAC']
-    # natural gas is cheaper per kJ than any steam for a furnace heating
-    # from below about 565 K
+    # natural gas is cheaper per kJ than any steam wherever a furnace
+    # heats: biosteam's furnace preheats its air and fuel with the flue, so
+    # the cost of its heat hardly rises with the process temperature (it
+    # rose past low pressure steam's at about 565 K while the flue left at
+    # the process temperature)
     LP = heating[0].cost / heating[0].duty
     gas_per_kJ = lambda T_in: fresh_price(10 * kW, T_in, T_in + 10.,
                                           agent('natural_gas'))[0] / (10 * kW)
-    assert gas_per_kJ(560.) < LP < gas_per_kJ(570.)
+    assert gas_per_kJ(400.) <= gas_per_kJ(560.) <= gas_per_kJ(1000.) < LP
 
 def test_no_side_effects(kemp_hxn):
     units, HXN = kemp_hxn

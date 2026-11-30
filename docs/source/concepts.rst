@@ -657,10 +657,10 @@ its former outlet). The comparison has limits:
   stretch, and with BioSTEAM's default prices natural gas costs less per kJ
   than the steam the target places below the fuel: a stream of 1 kW/K
   heated from 330 to 520 K against one cooled from 400 to 300 K, at 10 K,
-  takes natural gas from 390 K at 5.2e-6 USD/kJ, where the target places
+  takes natural gas from 390 K at 4.6e-6 USD/kJ, where the target places
   low, medium and high pressure steam (6.5e-6 to 1.2e-5 USD/kJ) and fuel
-  only above 504 K, so the network at MER costs 3.14 USD/hr against a
-  target of 4.56 USD/hr. The utility cost target is the cost of BioSTEAM's
+  only above 504 K, so the network at MER costs 2.88 USD/hr against a
+  target of 4.49 USD/hr. The utility cost target is the cost of BioSTEAM's
   placement of its agents, not a minimum, and neither it nor the network's
   utility cost bounds the other;
 - the units target is an estimate in both directions, since Euler's S - 1

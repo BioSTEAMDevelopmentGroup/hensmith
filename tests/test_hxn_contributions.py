@@ -145,6 +145,22 @@ def table_record(table):
     return [x.tobytes() + str(x.shape).encode() if isinstance(x, np.ndarray)
             else float(x).hex() for x in table]
 
+def hx_utilities(ID, ins, T, outs=(), owner=None, name=None):
+    """A `biosteam.HXutilities` that brings its inlet to `T` [K] without a
+    phase change (an auxiliary `name` of `owner`, if given). It borrows
+    `biosteam.HXutility`'s `_init` and `_run` but, since biosteam moved the
+    outlet specifications to design inputs, none of its design inputs: it
+    takes no `T`, and has no `T`, `V`, `H` or `dP` until they are set (as
+    biosteam's own tests of it do)."""
+    if owner is None:
+        X = bst.HXutilities(ID, ins=ins, outs=outs, rigorous=False)
+    else:
+        X = owner.auxiliary(name, bst.HXutilities, ins=ins, outs=outs,
+                            rigorous=False)
+    X.T = T
+    X.V = X.H = X.dP = None
+    return X
+
 def water_example():
     """The two-stream water example of `problem_table`'s docstring."""
     bst.settings.set_thermo(['Water'], cache=True)
@@ -913,7 +929,7 @@ def test_contribution_keys_on_auxiliary_units():
     bst.main_flowsheet.set_flowsheet('contributions_stale')
     bst.settings.set_thermo(['Water'], cache=True)
     water = bst.Stream('water', Water=100., T=300., P=5e6, units='kmol/hr')
-    U = bst.HXutilities('U', ins=water, T=500., rigorous=False)
+    U = hx_utilities('U', water, 500.)
     U.simulate()
     old = U.heat_exchangers[0]
     U.simulate()
@@ -951,8 +967,7 @@ class NestedHeaters(bst.Unit):
     auxiliary_unit_names = ('hxs',)
 
     def _init(self):
-        self.auxiliary('hxs', bst.HXutilities, ins=self.ins[0],
-                       outs=self.outs[0], T=500., rigorous=False)
+        hx_utilities(None, self.ins[0], 500., self.outs[0], self, 'hxs')
 
     def _run(self): self.hxs.simulate()
     def _design(self): pass
@@ -1171,7 +1186,7 @@ def test_keys_of_auxiliaries_a_unit_does_not_build():
     bst.main_flowsheet.set_flowsheet('contributions_unbuilt')
     bst.settings.set_thermo(['Water', 'Ethanol'], cache=True)
     feed = bst.Stream('feed', Water=500., units='kmol/hr', T=300., P=20e5)
-    X1 = bst.HXutilities('X1', ins=feed, T=480., rigorous=False)
+    X1 = hx_utilities('X1', feed, 480.)
     hot = bst.Stream('hot', Water=800., Ethanol=50., units='kmol/hr', T=460.,
                      P=20e5)
     X2 = bst.HXutility('X2', ins=hot, T=320., rigorous=False)

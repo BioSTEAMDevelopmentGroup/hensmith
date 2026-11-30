@@ -133,7 +133,11 @@ T_in, T_out : float
     the process (see Notes of `PinchTargets`).
 T_utility_in, T_utility_out : float
     Inlet and outlet temperature of the agent [K], from the priced
-    `HeatUtility`; nan when unserved.
+    `HeatUtility`; nan when unserved. For fuel, the outlet is the flue as
+    biosteam's furnace releases it, after it has preheated the furnace's
+    air and fuel: it can be colder than the process the fuel heats (the
+    targets take fuel as a furnace at infinite temperature, and use
+    neither).
 shift : tuple[float] or None
     `PinchTargets.shift` of the targets that placed it [K], in stream order:
     `level` is on their shifted temperatures, and only targets with the same
@@ -3073,8 +3077,8 @@ def network_report(HXN, targets=None, **options):
       hottest steam takes fuel over its whole utility stretch, and with
       biosteam's default prices natural gas costs less per kJ than the
       steam the targets place below the fuel (a stream of 1 kW/K heated
-      from 330 to 520 K against one cooled from 400 to 300 K, at 10 K: 3.14
-      USD/hr at MER against a target of 4.56 USD/hr). The utility cost
+      from 330 to 520 K against one cooled from 400 to 300 K, at 10 K: 2.88
+      USD/hr at MER against a target of 4.49 USD/hr). The utility cost
       target is the cost of biosteam's placement of its agents, not a
       minimum: neither it nor the network's utility cost bounds the other;
     - the area target is a minimum only for equal film coefficients and the
