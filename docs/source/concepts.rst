@@ -997,7 +997,16 @@ stream (biosteam lists the heat utility of a unit in parallel once per unit,
 so a reactor whose ``parallel['self']`` changes with its volume changes the
 streams), and the explicit approach contributions they resolve to, are
 unchanged; if they are, the same network configuration is reused instead of
-being synthesized again. Each
+being synthesized again. A unit that its owner has built anew since is the
+same unit if it is in the same place, of the same ID under owners of the
+same IDs: ``biosteam.HXutilities`` and, as of biosteam 2.55.5, a stirred
+tank rebuild their auxiliary units at every simulation, and a
+``MultistageCompressor`` its stages when ``pr`` changes, so the network of a
+fermentor's recirculation cooler is reused on the cooler of each simulation,
+and ``original_heat_exchangers`` then holds the new exchangers. Once any
+has been built anew, two exchangers in one place (auxiliaries of the same ID
+under the same owner) are not told apart, and the network is synthesized
+again. Each
 life cycle's first inlet is copied from the current stream, and each process
 exchanger keeps, as the enthalpy limit of its *must* stream (the hot stream
 above the pinch, the cold stream below it), the fraction of that stream's

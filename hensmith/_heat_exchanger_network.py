@@ -24,7 +24,7 @@ import biosteam as bst
 import numpy as np
 from .hxn_synthesis import (
     synthesize_network, StreamLifeCycle, plot_pinch_diagram, _first_inlet,
-    _explicit_contributions, _held_owners, _with_auxiliaries,
+    _explicit_contributions, _held_owners, _id_path, _with_auxiliaries,
 )
 from warnings import warn
 
@@ -381,7 +381,15 @@ class HeatExchangerNetwork(bst.Facility):
     exchangers (each as often as it gives a stream: biosteam lists the heat
     utility of a unit in parallel once per unit, by ``Unit.parallel``, which
     a reactor may set by its volume), `stream_splitting` and the explicit
-    approach contributions (resolved per stream) are the same: each process
+    approach contributions (resolved per stream) are the same. An exchanger
+    that its unit has built anew since (`biosteam.HXutilities` and, as of
+    biosteam 2.55.5, a stirred tank rebuild their auxiliary units at every
+    simulation, a `biosteam.MultistageCompressor` when `pr` changes) is the
+    same if it is in the same place, of the same ID under owners of the same
+    IDs, and `original_heat_exchangers` then holds the new one; once any
+    has been built anew, two exchangers in one place (auxiliaries of the
+    same ID under the same owner) are not told apart, and the network is
+    synthesized again. In a reused network, each process
     exchanger keeps, as its enthalpy limit, the share of the stream's duty
     it had at synthesis (on the stream that the plan serves completely on
     that side of the pinch; its partner transfers that share, but never
@@ -619,6 +627,44 @@ class HeatExchangerNetwork(bst.Facility):
         except Exception:
             return None
 
+    def _cached_exchangers(self, hx_utils, units):
+        """
+        The exchangers of the heat utilities `hx_utils` (of `units`) as the
+        cached network takes them, ``(exchangers, holders)``: one exchanger
+        per stream, in the order of `original_heat_exchangers`, and the
+        holders of those held without an owner (see `_synthesis_holders`);
+        or None, if they do not give the cached network's streams.
+
+        They do while each exchanger gives as many streams as at the
+        synthesis. An exchanger is the very object or, once its unit has
+        built its auxiliaries anew (a `biosteam.HXutilities` and, as of
+        biosteam 2.55.5, a stirred tank at every simulation; a
+        `biosteam.MultistageCompressor` after a change of `pr`), the one in
+        its place: of the same ID under owners of the same IDs (see
+        `hensmith.hxn_synthesis._id_path`), as a key holding an old
+        auxiliary names the one that took its place. That is a bijection or
+        nothing: once any exchanger is another object, all are taken by
+        their places, and two in one place, then or now (auxiliaries of the
+        same ID under the same owner), are not told apart, and give None.
+        With the very objects, none of the key machinery runs.
+        """
+        was = self.original_heat_exchangers
+        former = getattr(self, '_holders', None)
+        now = [hu.unit for hu in hx_utils]
+        if Counter(now) == Counter(was): return was, former
+        if len(now) != len(was): return None
+        holders = self._synthesis_holders(hx_utils, units)
+        places_now = [_id_path(hx, holders) for hx in now]
+        places_was = [_id_path(hx, former) for hx in was]
+        if Counter(places_now) != Counter(places_was): return None
+        at = {} # the exchanger in each place now
+        for hx, place in zip(now, places_now):
+            if at.setdefault(place, hx) is not hx: return None
+        left = {} # the exchanger each place held at the synthesis
+        for hx, place in zip(was, places_was):
+            if left.setdefault(place, hx) is not hx: return None
+        return [at[place] for place in places_was], holders
+
     def _get_original_heat_utilties(self, units=None):
         if units is None: units = self._get_units()
         ignored = self.ignored
@@ -719,24 +765,25 @@ class HeatExchangerNetwork(bst.Facility):
             # configuration, each as often as it gives a stream: biosteam
             # lists the heat utility of a unit in parallel once per unit
             # (Unit.parallel, which a reactor may set by its volume), so a
-            # change of that number changes the streams; the explicit
-            # contributions, resolved per stream, must be those the network
-            # was synthesized with.
+            # change of that number changes the streams. A unit that its
+            # owner has built anew since is known by its place (see
+            # `_cached_exchangers`). The explicit contributions, resolved
+            # per stream, must be those the network was synthesized with.
             hu_by_unit = {hu.unit: hu for hu in hx_utils}
-            use_cached_network = (
-                Counter([hu.unit for hu in hx_utils])
-                    == Counter(self.original_heat_exchangers)
-                and getattr(self, '_resolved_contributions', None) == (
-                    None if value_of is None else tuple(
-                        value_of[id(hu_by_unit[hx])]
-                        for hx in self.original_heat_exchangers))
-            )
+            cached = self._cached_exchangers(hx_utils, units)
+            if cached is not None:
+                hxs, holders = cached
+                use_cached_network = (
+                    getattr(self, '_resolved_contributions', None) == (
+                        None if value_of is None else tuple(
+                            value_of[id(hu_by_unit[hx])] for hx in hxs)))
         with flowsheet.temporary(), bst.IgnoreDockingWarnings():
             if use_cached_network:
                 # Keep the same configuration, but update stream life cycles and heat exchanger specifications.
                 # Note that stream_life_cycles are aligned with original_heat_exchangers (from synthesize_network).
                 # Heat utils are rearranged so that they align with stream_life_cycles too.
-                hxs = self.original_heat_exchangers
+                # `hxs` are the exchangers of the process now (the same
+                # list unless a unit has built its auxiliaries anew).
                 hx_heat_utils_rearranged = [hu_by_unit[hx] for hx in hxs]
                 stream_life_cycles = self.stream_life_cycles
                 new_HXs = self.new_HXs
@@ -974,6 +1021,12 @@ class HeatExchangerNetwork(bst.Facility):
                 self.baseline_purchase_costs['Heat exchangers'] = self.purchase_costs['Heat exchangers'] = 0.
                 self.heat_utilities = []
             self.original_heat_utils = hx_heat_utils_rearranged
+            if use_cached_network:
+                # the exchangers of the process now and their holders, for
+                # the targets and the next simulation: set with their heat
+                # utilities, so that the two always go together
+                self.original_heat_exchangers = hxs
+                self._holders = holders
             self.original_purchase_costs = original_purchase_costs
             self.original_utility_costs = hu_sums1
             self.new_purchase_costs_HXp = new_purchase_costs_HXp
@@ -1105,7 +1158,9 @@ class HeatExchangerNetwork(bst.Facility):
             parallel whose number (``Unit.parallel``, which a reactor may
             set by its volume) has changed since, simulated alone (see
             Notes). The targets keep a stream per unit of the facility's
-            last simulation.
+            last simulation. (A unit that builds that exchanger anew when
+            simulated, as a stirred tank does its cooler as of biosteam
+            2.55.5, gives the warning above instead.)
         RuntimeWarning
             If the first inlet and outlet of a stream's exchanger differ in
             flow (``ins[0].mol`` and ``outs[0].mol``) by more than 1 % of
@@ -1144,7 +1199,8 @@ class HeatExchangerNetwork(bst.Facility):
         Nothing is stored: with `cache_network`, the targets follow the
         units' current states, not those of the network's synthesis. A
         unit that rebuilds its auxiliaries when simulated alone (K1 above,
-        after a change of its `pr`) leaves the streams on its former
+        after a change of its `pr`; a stirred tank, as of biosteam 2.55.5,
+        every time) leaves the streams on its former
         stages, which are no longer in the process and keep their former
         states, until the system is simulated again: the targets are then
         of those former states, not of the process now, with a
@@ -1153,7 +1209,8 @@ class HeatExchangerNetwork(bst.Facility):
         outlet as its unit last left it: after a feed or another stream
         changes, simulate the system before targeting (or the units alone,
         which gives the targets of the process now, unless a unit in
-        parallel changes its number of units: biosteam lists its heat
+        parallel that keeps its exchanger changes its number of units:
+        biosteam lists its heat
         utilities once per unit, and the streams stay one per unit at the
         facility's last simulation, with a RuntimeWarning;
         `hensmith.targeting.network_report` raises). A stream whose inlet

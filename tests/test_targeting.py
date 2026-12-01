@@ -59,7 +59,7 @@ from hensmith.targeting import (_exchanger_costs, _economics, _lmtd, _profile_ar
                                 _duty_off_stream)
 from test_hxn import (build_system, cp_units, KEMP, simulate_HXN, simulate_strictly,
                       _gid_artists)
-from test_hxn_contributions import classic_cascade, KeptHeater
+from test_hxn_contributions import classic_cascade, hx_utilities, KeptHeater
 import test_hxn_targets
 
 K = 273.15
@@ -2129,12 +2129,12 @@ def test_from_heat_utilities_of_units_in_parallel():
 def test_facility_units_in_parallel_whose_number_changes():
     # a fermentor sets its number of reactors in parallel by its volume, so
     # a feed change changes the number of streams of its recirculation
-    # cooler. With cache_network, the network is synthesized again for the
-    # new number (it was reused for the former one, its loads those of the
+    # cooler. With cache_network, the network is reused while that number
+    # stays (on the cooler of the process now: biosteam builds a stirred
+    # tank's auxiliaries anew at every simulation) and synthesized again for
+    # a new number (it was reused for the former one, its loads those of the
     # former number of reactors, while only the set of exchangers was
-    # compared); with the units simulated alone, the facility's streams stay
-    # one per reactor of its last simulation, which its targets warn of and
-    # its report refuses until the system is simulated
+    # compared)
     import thermosteam as tmo
     glucose = tmo.Chemical('Glucose', phase='l', default=True)
     test_hxn_targets.setup('test_targeting_parallel_changed',
@@ -2149,17 +2149,30 @@ def test_facility_units_in_parallel_whose_number_changes():
     H1 = bst.HXutility('H1', ins=R1-1, T=360.)
     C2 = bst.HXutility('C2', ins=bst.Stream('cold', Water=3000., T=290.), T=320.)
     units = [C0, R1, H1, C2]
+    # thermosteam warns that CO2 has no groups in its activity model once
+    # per set of chemicals: here, not wherever the order of the tests has
+    # these chemicals flashed first
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', category=RuntimeWarning,
+                                message='.*CO2 has no defined .* groups')
+        for unit in units: unit.simulate()
     sys, HXN = simulate_HXN(units, 5., name='sys_parallel_changed',
                             cache_network=True)
-    hx = R1.heat_exchanger
-    count = lambda: HXN.original_heat_exchangers.count(hx)
+    # of the cooler R1 holds now
+    count = lambda: HXN.original_heat_exchangers.count(R1.heat_exchanger)
     N = R1.parallel['self']
     assert N > 2 and count() == N
-    # the same number of reactors: the cached network is reused
+    # the same number of reactors: the cached network is reused, and the
+    # targets and the report are of the process now
     network = HXN.HXN_sys
     feed.F_mol *= 1.000001
     simulate_strictly(sys)
     assert R1.parallel['self'] == N and HXN.HXN_sys is network
+    assert count() == N
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', RuntimeWarning)
+        assert HXN.targets().labels.count('R1 - heat_exchanger') == N
+        network_report(HXN)
     # fewer reactors: synthesized again, as a facility without the cache
     feed.F_mol *= 0.4
     simulate_strictly(sys)
@@ -2177,30 +2190,194 @@ def test_facility_units_in_parallel_whose_number_changes():
     assert (HXN.actual_heat_util_load, HXN.actual_cool_util_load,
             HXN.installed_costs['Heat exchangers']) == cached
     assert HXN.targets().summary() == targets.summary()
-    # more reactors, the units simulated alone: the streams stay one per
-    # reactor of the facility's last simulation, at the new duty of each
-    feed.F_mol *= 2.5
+
+class CooledTrains(bst.Unit):
+    """A feed cooled to `T` [K] in ``parallel['self']`` trains, one per
+    `capacity` [kmol/hr] of feed, each with a cooler at 1/N of the flow: its
+    auxiliary ``heat_exchanger`` (hxn_ok), built once and kept (a stirred
+    tank builds its own anew at every simulation)."""
+    _N_ins = 1
+    _N_outs = 1
+    auxiliary_unit_names = ('heat_exchanger',)
+
+    def _init(self, T, capacity):
+        self.T = T
+        self.capacity = capacity
+        self.auxiliary('heat_exchanger', bst.HXutility, rigorous=False).T = T
+
+    def _run(self):
+        self.outs[0].copy_like(self.ins[0])
+        self.outs[0].T = self.T
+
+    def _design(self):
+        self.parallel['self'] = N = math.ceil(self.ins[0].F_mol / self.capacity)
+        cooler = self.heat_exchanger
+        cooler.ins[0].copy_like(self.ins[0])
+        cooler.ins[0].scale(1. / N)
+        cooler.simulate()
+
+    def _cost(self): pass
+
+def test_facility_units_in_parallel_simulated_alone():
+    # a unit in parallel that keeps its exchanger, simulated alone after a
+    # change of its number: the facility's streams stay one per unit of its
+    # last simulation, which its targets warn of and its report refuses
+    # until the system is simulated (with cache_network, a new network: the
+    # exchanger is the same, the number of its streams is not)
+    test_hxn_targets.setup('test_targeting_parallel_alone')
+    feed = bst.Stream('feed', Water=500., units='kmol/hr', T=360.)
+    T1 = CooledTrains('T1', ins=feed, T=310., capacity=120.)
+    cold = bst.Stream('cold', Water=300., units='kmol/hr', T=290.)
+    H1 = bst.HXutility('H1', ins=cold, T=340., rigorous=False)
+    units = [T1, H1]
+    sys, HXN = simulate_HXN(units, 5., name='sys_parallel_alone',
+                            cache_network=True)
+    cooler = T1.heat_exchanger
+    count = lambda: HXN.original_heat_exchangers.count(cooler)
+    N = T1.parallel['self']
+    assert N == 5 and count() == N
+    network = HXN.HXN_sys
+    feed.F_mol *= 1.6
     for unit in units: unit.simulate()
-    assert R1.parallel['self'] > N
-    message = (rf"'R1 - heat_exchanger' {N} times, listed "
-               rf"{R1.parallel['self']} times now \(Unit.parallel changed "
-               r"since, its unit simulated alone\?\): simulate the system")
+    assert T1.heat_exchanger is cooler and T1.parallel['self'] == 7
+    message = (rf"'T1 - heat_exchanger' {N} times, listed 7 times now "
+               r"\(Unit.parallel changed since, its unit simulated alone\?\): "
+               "simulate the system")
     with pytest.warns(RuntimeWarning, match='the targets of HXN take a stream '
                       'per heat utility .*: ' + message):
         targets = HXN.targets()
-    assert targets.labels.count('R1 - heat_exchanger') == N
+    assert targets.labels.count('T1 - heat_exchanger') == N
     for args in ((HXN,), (HXN, targets)):
         with pytest.raises(ValueError, match='the network of HXN has a stream '
                            'per heat utility .*: ' + message):
             network_report(*args)
-    # simulated again: one stream per reactor now, and no warning
-    N = R1.parallel['self']
+    # simulated again: one stream per unit now, and no warning
     simulate_strictly(sys)
-    assert count() == N
+    assert T1.heat_exchanger is cooler and count() == 7
+    assert HXN.HXN_sys is not network
     with warnings.catch_warnings():
         warnings.simplefilter('error', RuntimeWarning)
-        assert HXN.targets().labels.count('R1 - heat_exchanger') == N
+        assert HXN.targets().labels.count('T1 - heat_exchanger') == 7
         network_report(HXN)
+
+@pytest.mark.parametrize('contributions', [
+    None, {'K1': 2., ('U', 'heat_exchangers[0]'): 3.}])
+def test_cache_reuses_the_network_on_rebuilt_auxiliaries(contributions):
+    # biosteam.HXutilities builds its exchangers anew at every simulation
+    # and a MultistageCompressor its stages whenever pr changes: with
+    # cache_network, the exchanger of the same ID under owners of the same
+    # IDs takes the place of the one it replaced, the network is reused,
+    # and the facility's exchangers (so its targets and report) are those
+    # of the process now
+    name = f'test_targeting_cache_rebuilt_{contributions is not None:d}'
+    test_hxn_targets.setup(name, ['Water', 'Methane'])
+    water = bst.Stream('water', Water=100., units='kmol/hr', T=300., P=5e6)
+    U = hx_utilities('U', water, 500.)
+    gas = bst.Stream('gas', Methane=100., units='kmol/hr', T=300.,
+                     P=101325., phase='g')
+    K1 = bst.MultistageCompressor('K1', ins=gas, pr=2., n_stages=3, eta=0.7)
+    hot = bst.Stream('hot', Water=150., units='kmol/hr', T=450., P=5e6)
+    C1 = bst.HXutility('C1', ins=hot, T=320., rigorous=False)
+    sys, HXN = simulate_HXN([U, K1, C1], 5., name=name, cache_network=True,
+                            approach_contributions=contributions)
+    network = HXN.HXN_sys
+    assert HXN.new_HXs # observed: a network with process exchangers
+    former = list(HXN.original_heat_exchangers)
+    IDs = [hx.ID for hx in former]
+    assert sorted(IDs) == ['C1', 'K1_H1', 'K1_H2', 'K1_H3',
+                           'heat_exchangers[0]', 'heat_exchangers[1]',
+                           'heat_exchangers[2]']
+    labels = HXN.targets().labels
+    water.F_mol *= 1.01
+    K1.pr = 2.05
+    simulate_strictly(sys)
+    now = HXN.original_heat_exchangers
+    assert set(now) == {*U.heat_exchangers, *K1.hxs, C1}
+    assert [hx for hx in now if hx in former] == [C1] # the others are new
+    assert HXN.HXN_sys is network, 'cached network was not used'
+    assert [hx.ID for hx in now] == IDs # each in its stream's place
+    assert [hu.unit for hu in HXN.original_heat_utils] == now
+    assert abs(HXN.energy_balance_percent_error) < 1e-6
+    assert HXN.actual_heat_util_load < HXN.original_heat_util_load
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', RuntimeWarning)
+        assert HXN.targets().labels == labels
+        network_report(HXN)
+    # the new stages are K1's for the facility, as the former were: rebuilt
+    # again by K1 alone, they are still labeled by it
+    K1.pr = 2.1
+    K1.simulate()
+    with pytest.warns(RuntimeWarning, match='the targets of HXN are of the '
+                      r'former state of K1 - K1_H\d'):
+        HXN.targets()
+    simulate_strictly(sys)
+    assert HXN.HXN_sys is network
+    assert set(HXN.original_heat_exchangers) == {*U.heat_exchangers, *K1.hxs, C1}
+    if contributions is not None:
+        # in the same places, with another contribution: a new network
+        HXN.approach_contributions = {**contributions, 'K1': 3.}
+        simulate_strictly(sys)
+        assert HXN.HXN_sys is not network
+        network = HXN.HXN_sys
+        simulate_strictly(sys)
+        assert HXN.HXN_sys is network
+    # another number of exchangers (U needs fewer agents): a new network
+    U.T = 400.
+    simulate_strictly(sys)
+    assert len(U.heat_exchangers) < 3 and HXN.HXN_sys is not network
+    assert set(HXN.original_heat_exchangers) == {*U.heat_exchangers, *K1.hxs, C1}
+
+class TwinHeaters(bst.Unit):
+    """A feed heated to `T` [K] in two steps by heaters built anew at every
+    simulation, both with the ID '' (as `biosteam.EnzymeTreatment` names its
+    heater) and without an owner: nothing tells which took the place of
+    which."""
+    _N_ins = 1
+    _N_outs = 1
+    auxiliary_unit_names = ('first', 'second')
+
+    def _init(self, T):
+        self.T = T
+
+    def _run(self):
+        self.outs[0].copy_like(self.ins[0])
+        self.outs[0].T = self.T
+
+    def _design(self):
+        feed = self.ins[0]
+        self.first = first = bst.HXutility(
+            None, ins=feed.copy(), T=0.5 * (feed.T + self.T), rigorous=False,
+            thermo=self.thermo)
+        first.simulate()
+        self.second = second = bst.HXutility(
+            None, ins=first.outs[0].copy(), T=self.T, rigorous=False,
+            thermo=self.thermo)
+        second.simulate()
+
+    def _cost(self): pass
+
+def test_cache_synthesizes_again_where_rebuilt_auxiliaries_share_a_place():
+    # two exchangers of the same ID under the same owner, rebuilt at every
+    # simulation: none can be taken for the one it replaced, so the network
+    # is synthesized again (without a warning), as without the cache
+    test_hxn_targets.setup('test_targeting_cache_twins')
+    feed = bst.Stream('feed', Water=100., units='kmol/hr', T=300.)
+    W1 = TwinHeaters('W1', ins=feed, T=360.)
+    hot = bst.Stream('hot', Water=150., units='kmol/hr', T=365.)
+    C1 = bst.HXutility('C1', ins=hot, T=320., rigorous=False)
+    sys, HXN = simulate_HXN([W1, C1], 5., name='sys_cache_twins',
+                            cache_network=True)
+    twins = [W1.first, W1.second]
+    assert [hx.ID for hx in twins] == ['', '']
+    assert set(HXN.original_heat_exchangers) == {*twins, C1}
+    assert HXN.new_HXs
+    network = HXN.HXN_sys
+    cached = (HXN.actual_heat_util_load, HXN.actual_cool_util_load)
+    simulate_strictly(sys)
+    assert not {W1.first, W1.second} & set(twins)
+    assert HXN.HXN_sys is not network
+    assert set(HXN.original_heat_exchangers) == {W1.first, W1.second, C1}
+    assert (HXN.actual_heat_util_load, HXN.actual_cool_util_load) == cached
 
 def test_from_heat_utilities_reversed_stream():
     # a feed set hotter than its heater's outlet since the heater was

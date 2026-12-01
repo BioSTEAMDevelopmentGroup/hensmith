@@ -2827,7 +2827,9 @@ def _miscounted(hxs, labels, units, at_hand):
     (``Unit.parallel``, which a `biosteam.AbstractStirredTankReactor` sets
     by its volume), so their number changes with the unit's size when the
     unit is simulated alone; the streams stay one per unit at the facility's
-    last simulation.
+    last simulation. (A unit that builds the exchanger anew when simulated,
+    as a stirred tank does its cooler as of biosteam 2.55.5, is not among
+    `at_hand` then: it is rebuilt, not miscounted.)
     """
     given = {}
     for hx, label in zip(hxs, labels):
