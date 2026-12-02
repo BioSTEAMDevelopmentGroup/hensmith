@@ -3050,7 +3050,13 @@ def test_facility_targets_operating_hours(kemp_hxn):
         sys.operating_hours = 8760.
         s = t.summary()
         assert s['operating_cost'] == 8760. * s['utility_cost']
-        assert network_report(HXN)['targets'] == pytest.approx(s, rel=1e-12)
+        # pytest.approx with a tolerance refuses the record's string field
+        # (the exchanger type), so that one is compared exactly
+        report = network_report(HXN)['targets']
+        assert report.keys() == s.keys()
+        for key, value in s.items():
+            if isinstance(value, str): assert report[key] == value, key
+            else: assert report[key] == pytest.approx(value, rel=1e-12), key
         for r in supertarget(t, [5., 10.], refine=0).records:
             assert r['operating_cost'] == 8760. * r['utility_cost']
         assert t.summary(operating_hours=100.)['operating_cost'] == 100. * s['utility_cost']
