@@ -10,7 +10,7 @@
 hensmith: automated heat exchanger network synthesis, modeling, integration,
 thermodynamics, and heuristics for BioSTEAM systems.
 """
-__version__ = '0.1.2'
+__version__ = '0.2.0'
 
 # IMPORTANT: never star-import biosteam at module scope anywhere in this
 # package (or in any module it imports during initialization). biosteam
